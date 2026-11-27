@@ -1,6 +1,26 @@
 import sqlite3
 from datetime import datetime, timedelta
 DB = "library.db"
+
+# --- Business rules (requirements 2, 4, 5) ---
+MAX_ACTIVE_LOANS = 3
+LOAN_PERIOD_DAYS = 14
+FINE_PER_DAY_LATE = 1
+
+# --- Stored codes ---
+STATUS_ACTIVE = "ACTIVE"
+BOOK_UNAVAILABLE = 0
+BOOK_AVAILABLE = 1
+LOAN_OPEN = 0
+LOAN_RETURNED = 1
+
+# --- Menu choices ---
+MENU_SEARCH = "1"
+MENU_BORROW = "2"
+MENU_RETURN = "3"
+MENU_EXIT = "4"
+
+
 def setup():
     db = sqlite3.connect(DB)
     c = db.cursor()
@@ -91,8 +111,8 @@ def find_book(c, book_id):
 def count_active_loans(c, member_id):
     c.execute(
         """SELECT COUNT(*) FROM loans
-           WHERE member_id=? AND returned=0""",
-        (member_id,)
+           WHERE member_id=? AND returned=?""",
+        (member_id, LOAN_OPEN)
     )
     return c.fetchone()[0]
 
@@ -105,40 +125,41 @@ def check_borrow_rules(c, member_id, book_id):
     member = find_member(c, member_id)
     if not member:
         return "Member not found"
-    if member[1] != "ACTIVE":
+    if member[1] != STATUS_ACTIVE:
         return "Member is not active"
 
     book = find_book(c, book_id)
     if not book:
         return "Book not found"
-    if book[0] == 0:
+    if book[0] == BOOK_UNAVAILABLE:
         return "Book is unavailable"
 
-    if count_active_loans(c, member_id) >= 3:
+    if count_active_loans(c, member_id) >= MAX_ACTIVE_LOANS:
         return "Borrowing limit reached"
 
     return None
 
 
 def calculate_due_date(borrow_date):
-    return borrow_date + timedelta(days=14)
+    return borrow_date + timedelta(days=LOAN_PERIOD_DAYS)
 
 
 def create_loan(c, member_id, book_id, borrow_date, due_date):
     c.execute(
         """INSERT INTO loans
            (member_id,book_id,borrow_date,due_date,returned)
-           VALUES(?,?,?,?,0)""",
+           VALUES(?,?,?,?,?)""",
         (
             member_id,
             book_id,
             borrow_date.isoformat(),
-            due_date.isoformat()
+            due_date.isoformat(),
+            LOAN_OPEN
         )
     )
     c.execute(
-        "UPDATE books SET available=0 WHERE id=?",
-        (book_id,)
+        "UPDATE books SET available=? WHERE id=?",
+        (BOOK_UNAVAILABLE, book_id)
     )
 
 
@@ -162,8 +183,8 @@ def return_book(db, member_id, book_id):
     c = db.cursor()
     c.execute(
         """SELECT id,due_date FROM loans
-           WHERE member_id=? AND book_id=? AND returned=0""",
-        (member_id, book_id)
+           WHERE member_id=? AND book_id=? AND returned=?""",
+        (member_id, book_id, LOAN_OPEN)
     )
 
     loan = c.fetchone()
@@ -177,16 +198,16 @@ def return_book(db, member_id, book_id):
     today = datetime.now()
 
     late = (today - due).days
-    fine = late if late > 0 else 0
+    fine = late * FINE_PER_DAY_LATE if late > 0 else 0
 
     c.execute(
-        "UPDATE loans SET returned=1 WHERE id=?",
-        (loan_id,)
+        "UPDATE loans SET returned=? WHERE id=?",
+        (LOAN_RETURNED, loan_id)
     )
 
     c.execute(
-        "UPDATE books SET available=1 WHERE id=?",
-        (book_id,)
+        "UPDATE books SET available=? WHERE id=?",
+        (BOOK_AVAILABLE, book_id)
     )
 
     db.commit()
@@ -208,21 +229,21 @@ def main():
 
         choice = input("Choice: ")
 
-        if choice == "1":
+        if choice == MENU_SEARCH:
             text = input("Search: ")
             search_books(db, text)
 
-        elif choice == "2":
+        elif choice == MENU_BORROW:
             member = input("Member ID: ")
             book = int(input("Book ID: "))
             borrow(db, member, book)
 
-        elif choice == "3":
+        elif choice == MENU_RETURN:
             member = input("Member ID: ")
             book = int(input("Book ID: "))
             return_book(db, member, book)
 
-        elif choice == "4":
+        elif choice == MENU_EXIT:
             db.close()
             break
 
