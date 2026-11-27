@@ -72,51 +72,59 @@ def search_books(db, text):
               "Available:", bool(row[3]))
 
     return rows
-def borrow(db, member_id, book_id):
-    c = db.cursor()
+def find_member(c, member_id):
     c.execute(
         "SELECT id,status FROM members WHERE id=?",
         (member_id,)
     )
+    return c.fetchone()
 
-    member = c.fetchone()
 
-    if not member:
-        print("Member not found")
-        return False
-
-    if member[1] != "ACTIVE":
-        print("Member is not active")
-        return False
-
+def find_book(c, book_id):
     c.execute(
         "SELECT available FROM books WHERE id=?",
         (book_id,)
     )
+    return c.fetchone()
 
-    book = c.fetchone()
 
-    if not book:
-        print("Book not found")
-        return False
-
-    if book[0] == 0:
-        print("Book is unavailable")
-        return False
-
+def count_active_loans(c, member_id):
     c.execute(
         """SELECT COUNT(*) FROM loans
            WHERE member_id=? AND returned=0""",
         (member_id,)
     )
+    return c.fetchone()[0]
 
-    if c.fetchone()[0] >= 3:
-        print("Borrowing limit reached")
-        return False
 
-    today = datetime.now()
-    due = today + timedelta(days=14)
+def check_borrow_rules(c, member_id, book_id):
+    """Return the reason the loan is refused, or None if it is allowed.
 
+    Rules are checked in the original order; the first failure wins.
+    """
+    member = find_member(c, member_id)
+    if not member:
+        return "Member not found"
+    if member[1] != "ACTIVE":
+        return "Member is not active"
+
+    book = find_book(c, book_id)
+    if not book:
+        return "Book not found"
+    if book[0] == 0:
+        return "Book is unavailable"
+
+    if count_active_loans(c, member_id) >= 3:
+        return "Borrowing limit reached"
+
+    return None
+
+
+def calculate_due_date(borrow_date):
+    return borrow_date + timedelta(days=14)
+
+
+def create_loan(c, member_id, book_id, borrow_date, due_date):
     c.execute(
         """INSERT INTO loans
            (member_id,book_id,borrow_date,due_date,returned)
@@ -124,21 +132,32 @@ def borrow(db, member_id, book_id):
         (
             member_id,
             book_id,
-            today.isoformat(),
-            due.isoformat()
+            borrow_date.isoformat(),
+            due_date.isoformat()
         )
     )
-
     c.execute(
         "UPDATE books SET available=0 WHERE id=?",
         (book_id,)
     )
 
+
+def borrow(db, member_id, book_id):
+    c = db.cursor()
+
+    error = check_borrow_rules(c, member_id, book_id)
+    if error:
+        print(error)
+        return False
+
+    today = datetime.now()
+    due = calculate_due_date(today)
+    create_loan(c, member_id, book_id, today, due)
     db.commit()
 
     print("Book borrowed. Due:", due.date())
-
     return True
+
 def return_book(db, member_id, book_id):
     c = db.cursor()
     c.execute(
