@@ -1,4 +1,6 @@
 import sqlite3
+from dataclasses import dataclass
+from typing import Optional
 from datetime import datetime, timedelta
 DB = "library.db"
 
@@ -76,7 +78,27 @@ def setup():
 
     db.commit()
     return db
-def search_books(db, text):
+
+
+# ======================================================================
+# Business logic layer: no print() or input() below this point
+# ======================================================================
+
+@dataclass
+class BorrowResult:
+    success: bool
+    error: Optional[str] = None
+    due_date: Optional[datetime] = None
+
+
+@dataclass
+class ReturnResult:
+    success: bool
+    error: Optional[str] = None
+    fine: int = 0
+
+
+def find_books(db, text):
     c = db.cursor()
     c.execute(
         """SELECT id,title,author,available
@@ -84,14 +106,9 @@ def search_books(db, text):
            WHERE title LIKE ? OR author LIKE ?""",
         ("%" + text + "%", "%" + text + "%")
     )
+    return c.fetchall()
 
-    rows = c.fetchall()
 
-    for row in rows:
-        print(row[0], row[1], "-", row[2],
-              "Available:", bool(row[3]))
-
-    return rows
 def find_member(c, member_id):
     c.execute(
         "SELECT id,status FROM members WHERE id=?",
@@ -163,70 +180,119 @@ def create_loan(c, member_id, book_id, borrow_date, due_date):
     )
 
 
-def borrow(db, member_id, book_id):
+def borrow_book(db, member_id, book_id, now=None):
+    """Lend a book if all rules allow it. Returns a BorrowResult."""
     c = db.cursor()
 
     error = check_borrow_rules(c, member_id, book_id)
     if error:
-        print(error)
-        return False
+        return BorrowResult(False, error=error)
 
-    today = datetime.now()
+    today = now or datetime.now()
     due = calculate_due_date(today)
     create_loan(c, member_id, book_id, today, due)
     db.commit()
 
-    print("Book borrowed. Due:", due.date())
-    return True
+    return BorrowResult(True, due_date=due)
 
-def return_book(db, member_id, book_id):
-    c = db.cursor()
+
+def find_open_loan(c, member_id, book_id):
     c.execute(
         """SELECT id,due_date FROM loans
            WHERE member_id=? AND book_id=? AND returned=?""",
         (member_id, book_id, LOAN_OPEN)
     )
+    return c.fetchone()
 
-    loan = c.fetchone()
 
-    if not loan:
-        print("Active loan not found")
-        return False
+def calculate_fine(due_date, return_date):
+    late = (return_date - due_date).days
+    return late * FINE_PER_DAY_LATE if late > 0 else 0
 
-    loan_id = loan[0]
-    due = datetime.fromisoformat(loan[1])
-    today = datetime.now()
 
-    late = (today - due).days
-    fine = late * FINE_PER_DAY_LATE if late > 0 else 0
-
+def close_loan(c, loan_id, book_id):
     c.execute(
         "UPDATE loans SET returned=? WHERE id=?",
         (LOAN_RETURNED, loan_id)
     )
-
     c.execute(
         "UPDATE books SET available=? WHERE id=?",
         (BOOK_AVAILABLE, book_id)
     )
 
+
+def return_loan(db, member_id, book_id, now=None):
+    """Close an open loan and work out the fine. Returns a ReturnResult."""
+    c = db.cursor()
+
+    loan = find_open_loan(c, member_id, book_id)
+    if not loan:
+        return ReturnResult(False, error="Active loan not found")
+
+    loan_id, due_text = loan
+    fine = calculate_fine(datetime.fromisoformat(due_text), now or datetime.now())
+    close_loan(c, loan_id, book_id)
     db.commit()
 
-    print("Book returned")
+    return ReturnResult(True, fine=fine)
 
-    if fine:
-        print("Fine:", fine)
 
+# ======================================================================
+# User interface layer: console input/output only, delegates to the above
+# ======================================================================
+
+def search_books(db, text):
+    rows = find_books(db, text)
+
+    for row in rows:
+        print(row[0], row[1], "-", row[2],
+              "Available:", bool(row[3]))
+
+    return rows
+
+
+def borrow(db, member_id, book_id):
+    result = borrow_book(db, member_id, book_id)
+
+    if not result.success:
+        print(result.error)
+        return False
+
+    print("Book borrowed. Due:", result.due_date.date())
     return True
+
+
+def return_book(db, member_id, book_id):
+    result = return_loan(db, member_id, book_id)
+
+    if not result.success:
+        print(result.error)
+        return False
+
+    print("Book returned")
+    if result.fine:
+        print("Fine:", result.fine)
+    return True
+
+
+def print_menu():
+    print("\nLIBRARY")
+    print("1 Search")
+    print("2 Borrow")
+    print("3 Return")
+    print("4 Exit")
+
+
+def ask_member_and_book():
+    member = input("Member ID: ")
+    book = int(input("Book ID: "))
+    return member, book
+
+
 def main():
     db = setup()
     while True:
-        print("\nLIBRARY")
-        print("1 Search")
-        print("2 Borrow")
-        print("3 Return")
-        print("4 Exit")
-
+        print_menu()
         choice = input("Choice: ")
 
         if choice == MENU_SEARCH:
@@ -234,14 +300,10 @@ def main():
             search_books(db, text)
 
         elif choice == MENU_BORROW:
-            member = input("Member ID: ")
-            book = int(input("Book ID: "))
-            borrow(db, member, book)
+            borrow(db, *ask_member_and_book())
 
         elif choice == MENU_RETURN:
-            member = input("Member ID: ")
-            book = int(input("Book ID: "))
-            return_book(db, member, book)
+            return_book(db, *ask_member_and_book())
 
         elif choice == MENU_EXIT:
             db.close()
@@ -249,6 +311,8 @@ def main():
 
         else:
             print("Invalid choice")
+
+
 if name == "main":
     main()
     
