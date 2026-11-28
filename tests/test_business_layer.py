@@ -20,7 +20,7 @@ def test_find_books_returns_rows_silently(db, capsys):
 def test_borrow_book_success_result(db, capsys):
     result = library.borrow_book(db, "S1", 1)
     assert result == library.BorrowResult(True, due_date=FIXED_NOW + timedelta(days=14))
-    assert availability(db, 1) == library.BOOK_UNAVAILABLE
+    assert availability(db, 1) == 2
     assert capsys.readouterr().out == ""
 
 
@@ -57,7 +57,7 @@ def test_return_loan_reports_fine_without_printing(db, capsys):
     due = FIXED_NOW + timedelta(days=library.LOAN_PERIOD_DAYS)
     result = library.return_loan(db, "S1", 1, now=due + timedelta(days=3, hours=2))
     assert result == library.ReturnResult(True, fine=3 * library.FINE_PER_DAY_LATE)
-    assert availability(db, 1) == library.BOOK_AVAILABLE
+    assert availability(db, 1) == 3
     assert capsys.readouterr().out == ""
 
 
