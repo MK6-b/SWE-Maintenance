@@ -185,7 +185,8 @@ def return_book(db, member_id, book_id):
 | Highest CC | 6 (`borrow`, `main`) | 6 (`check_borrow_rules`, `main`) |
 | Functions / classes | 5 / 0 | 19 / 2 |
 | LOC / SLOC | 214 / 170 | 318 / 224 |
-| Functions that print | 4 of 5 | 5 of 19 (UI layer only) |
+| Functions doing console I/O (`print`/`input`) | 4 of 5 | 6 of 19 (UI layer only) |
+| Functions mixing SQL with console I/O | 3 (`search_books`, `borrow`, `return_book`) | 0 |
 
 The total line count grew because of named functions, docstrings, blank lines and the result
 classes. The complexity that used to sit in one function is now spread across small,
