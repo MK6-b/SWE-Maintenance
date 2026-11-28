@@ -11,8 +11,6 @@ FINE_PER_DAY_LATE = 1
 
 # --- Stored codes ---
 STATUS_ACTIVE = "ACTIVE"
-BOOK_UNAVAILABLE = 0
-BOOK_AVAILABLE = 1
 LOAN_OPEN = 0
 LOAN_RETURNED = 1
 
@@ -23,60 +21,74 @@ MENU_RETURN = "3"
 MENU_EXIT = "4"
 
 
+CREATE_BOOKS_TABLE = """
+    CREATE TABLE IF NOT EXISTS books(
+        id INTEGER PRIMARY KEY,
+        title TEXT,
+        author TEXT,
+        total_copies INTEGER NOT NULL DEFAULT 1 CHECK (total_copies >= 1)
+    )
+"""
+
+AVAILABLE_COPIES_SQL = """
+    b.total_copies - (
+        SELECT COUNT(*) FROM loans
+        WHERE book_id = b.id AND returned = 0
+    )
+"""
+
+
+def migrate_books(db):
+    columns = db.execute("PRAGMA table_info(books)")
+    if not any(column[1] == "available" for column in columns):
+        return
+
+    db.execute("ALTER TABLE books RENAME TO books_legacy")
+    db.execute(CREATE_BOOKS_TABLE)
+    db.execute("""
+        INSERT INTO books (id, title, author, total_copies)
+        SELECT id, title, author, 1 FROM books_legacy
+    """)
+    db.execute("DROP TABLE books_legacy")
+
+
 def setup():
     db = sqlite3.connect(DB)
-    c = db.cursor()
-    c.execute("""
-        CREATE TABLE IF NOT EXISTS members(
-            id TEXT PRIMARY KEY,
-            name TEXT,
-            status TEXT
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS members(
+                id TEXT PRIMARY KEY,
+                name TEXT,
+                status TEXT
+            )
+        """)
+        db.execute(CREATE_BOOKS_TABLE)
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS loans(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                member_id TEXT,
+                book_id INTEGER,
+                borrow_date TEXT,
+                due_date TEXT,
+                returned INTEGER
+            )
+        """)
+        migrate_books(db)
+
+        db.executemany(
+            "INSERT OR IGNORE INTO members (id, name, status) VALUES (?, ?, ?)",
+            [("S1", "Ali", "ACTIVE"), ("S2", "Sara", "ACTIVE")],
         )
-    """)
-
-    c.execute("""
-        CREATE TABLE IF NOT EXISTS books(
-            id INTEGER PRIMARY KEY,
-            title TEXT,
-            author TEXT,
-            available INTEGER
+        db.executemany(
+            """INSERT OR IGNORE INTO books (id, title, author, total_copies)
+               VALUES (?, ?, ?, ?)""",
+            [
+                (1, "Clean Code", "Robert Martin", 3),
+                (2, "Refactoring", "Martin Fowler", 1),
+                (3, "Design Patterns", "Gamma et al.", 1),
+            ],
         )
-    """)
-
-    c.execute("""
-        CREATE TABLE IF NOT EXISTS loans(
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            member_id TEXT,
-            book_id INTEGER,
-            borrow_date TEXT,
-            due_date TEXT,
-            returned INTEGER
-        )
-    """)
-
-    db.commit()
-
-    c.execute(
-        "INSERT OR IGNORE INTO members VALUES ('S1','Ali','ACTIVE')"
-    )
-
-    c.execute(
-        "INSERT OR IGNORE INTO members VALUES ('S2','Sara','ACTIVE')"
-    )
-
-    c.execute(
-        "INSERT OR IGNORE INTO books VALUES (1,'Clean Code','Robert Martin',1)"
-    )
-
-    c.execute(
-        "INSERT OR IGNORE INTO books VALUES (2,'Refactoring','Martin Fowler',1)"
-    )
-
-    c.execute(
-        "INSERT OR IGNORE INTO books VALUES (3,'Design Patterns','Gamma et al.',1)"
-    )
-
-    db.commit()
     return db
 
 
@@ -99,14 +111,13 @@ class ReturnResult:
 
 
 def find_books(db, text):
-    c = db.cursor()
-    c.execute(
-        """SELECT id,title,author,available
-           FROM books
-           WHERE title LIKE ? OR author LIKE ?""",
-        ("%" + text + "%", "%" + text + "%")
-    )
-    return c.fetchall()
+    pattern = "%" + text + "%"
+    return db.execute(
+        f"""SELECT b.id, b.title, b.author, {AVAILABLE_COPIES_SQL} AS available_copies
+            FROM books AS b
+            WHERE b.title LIKE ? OR b.author LIKE ?""",
+        (pattern, pattern),
+    ).fetchall()
 
 
 def find_member(c, member_id):
@@ -119,7 +130,7 @@ def find_member(c, member_id):
 
 def find_book(c, book_id):
     c.execute(
-        "SELECT available FROM books WHERE id=?",
+        f"SELECT {AVAILABLE_COPIES_SQL} FROM books AS b WHERE b.id = ?",
         (book_id,)
     )
     return c.fetchone()
@@ -148,7 +159,7 @@ def check_borrow_rules(c, member_id, book_id):
     book = find_book(c, book_id)
     if not book:
         return "Book not found"
-    if book[0] == BOOK_UNAVAILABLE:
+    if book[0] <= 0:
         return "Book is unavailable"
 
     if count_active_loans(c, member_id) >= MAX_ACTIVE_LOANS:
@@ -174,24 +185,22 @@ def create_loan(c, member_id, book_id, borrow_date, due_date):
             LOAN_OPEN
         )
     )
-    c.execute(
-        "UPDATE books SET available=? WHERE id=?",
-        (BOOK_UNAVAILABLE, book_id)
-    )
 
 
 def borrow_book(db, member_id, book_id, now=None):
     """Lend a book if all rules allow it. Returns a BorrowResult."""
-    c = db.cursor()
+    with db:
+        # Lock writes before checking stock so two checkouts cannot take the last copy.
+        db.execute("BEGIN IMMEDIATE")
+        c = db.cursor()
 
-    error = check_borrow_rules(c, member_id, book_id)
-    if error:
-        return BorrowResult(False, error=error)
+        error = check_borrow_rules(c, member_id, book_id)
+        if error:
+            return BorrowResult(False, error=error)
 
-    today = now or datetime.now()
-    due = calculate_due_date(today)
-    create_loan(c, member_id, book_id, today, due)
-    db.commit()
+        today = now or datetime.now()
+        due = calculate_due_date(today)
+        create_loan(c, member_id, book_id, today, due)
 
     return BorrowResult(True, due_date=due)
 
@@ -199,7 +208,8 @@ def borrow_book(db, member_id, book_id, now=None):
 def find_open_loan(c, member_id, book_id):
     c.execute(
         """SELECT id,due_date FROM loans
-           WHERE member_id=? AND book_id=? AND returned=?""",
+           WHERE member_id=? AND book_id=? AND returned=?
+           ORDER BY id LIMIT 1""",
         (member_id, book_id, LOAN_OPEN)
     )
     return c.fetchone()
@@ -210,29 +220,26 @@ def calculate_fine(due_date, return_date):
     return late * FINE_PER_DAY_LATE if late > 0 else 0
 
 
-def close_loan(c, loan_id, book_id):
+def close_loan(c, loan_id):
     c.execute(
         "UPDATE loans SET returned=? WHERE id=?",
         (LOAN_RETURNED, loan_id)
-    )
-    c.execute(
-        "UPDATE books SET available=? WHERE id=?",
-        (BOOK_AVAILABLE, book_id)
     )
 
 
 def return_loan(db, member_id, book_id, now=None):
     """Close an open loan and work out the fine. Returns a ReturnResult."""
-    c = db.cursor()
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        c = db.cursor()
 
-    loan = find_open_loan(c, member_id, book_id)
-    if not loan:
-        return ReturnResult(False, error="Active loan not found")
+        loan = find_open_loan(c, member_id, book_id)
+        if not loan:
+            return ReturnResult(False, error="Active loan not found")
 
-    loan_id, due_text = loan
-    fine = calculate_fine(datetime.fromisoformat(due_text), now or datetime.now())
-    close_loan(c, loan_id, book_id)
-    db.commit()
+        loan_id, due_text = loan
+        fine = calculate_fine(datetime.fromisoformat(due_text), now or datetime.now())
+        close_loan(c, loan_id)
 
     return ReturnResult(True, fine=fine)
 
@@ -244,9 +251,8 @@ def return_loan(db, member_id, book_id, now=None):
 def search_books(db, text):
     rows = find_books(db, text)
 
-    for row in rows:
-        print(row[0], row[1], "-", row[2],
-              "Available:", bool(row[3]))
+    for book_id, title, author, available in rows:
+        print(book_id, title, "-", author, "Available copies:", available)
 
     return rows
 
@@ -284,8 +290,14 @@ def print_menu():
 
 
 def ask_member_and_book():
+    """Return (member, book), or None if the Book ID is not a whole number."""
     member = input("Member ID: ")
-    book = int(input("Book ID: "))
+    entered_id = input("Book ID: ")
+    try:
+        book = int(entered_id)
+    except ValueError:
+        print("Invalid Book ID. Enter a whole number.")
+        return None
     return member, book
 
 
@@ -299,11 +311,15 @@ def main():
             text = input("Search: ")
             search_books(db, text)
 
-        elif choice == MENU_BORROW:
-            borrow(db, *ask_member_and_book())
+        elif choice in (MENU_BORROW, MENU_RETURN):
+            answer = ask_member_and_book()
+            if answer is None:
+                continue
 
-        elif choice == MENU_RETURN:
-            return_book(db, *ask_member_and_book())
+            if choice == MENU_BORROW:
+                borrow(db, *answer)
+            else:
+                return_book(db, *answer)
 
         elif choice == MENU_EXIT:
             db.close()
@@ -313,6 +329,5 @@ def main():
             print("Invalid choice")
 
 
-if name == "main":
+if __name__ == "__main__":
     main()
-    
