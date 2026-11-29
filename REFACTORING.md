@@ -6,9 +6,9 @@ Complexity figures are from `radon cc` (cyclomatic complexity, CC).
 
 | # | Commit    | Refactoring                          | Smells addressed |
 |---|-----------|--------------------------------------|------------------|
-| 1 | `8992942` | Extract Method on `borrow()`         | #1 Long Method, #15 Feature Envy |
-| 2 | `d0b1b69` | Replace Magic Number with Symbolic Constant | #4 Magic numbers, #5 Magic strings |
-| 3 | `7cfcf8c` | Separate UI from business logic      | #2 Mixed responsibilities, #13 Lost result, #14 Error signalling by print, #12 Clock dependency, #9 Duplicated prompts |
+| 1 | `bfa88d6` | Extract Method on `borrow()`         | #1 Long Method, #15 Feature Envy |
+| 2 | `9fab7a5` | Replace Magic Number with Symbolic Constant | #4 Magic numbers, #5 Magic strings |
+| 3 | `9b01a97` | Separate UI from business logic      | #2 Mixed responsibilities, #13 Lost result, #14 Error signalling by print, #12 Clock dependency, #9 Duplicated prompts |
 
 **Safety net:** the 69 characterization tests from SWM-13 (`tests/test_characterization.py`)
 were run before and after every step, unchanged. They check return values, exact console
@@ -16,18 +16,18 @@ output and database state, including the quirks Q1–Q11.
 
 ---
 
-## Refactoring 1: Extract Method on `borrow()`  (`8992942`)
+## Refactoring 1: Extract Method on `borrow()`  (`bfa88d6`)
 
 | Item | Description |
 |---|---|
-| Code smell addressed | **Long Method** (#1): `borrow()` was 67 lines (75–141 in `043a19a`), about a third of the program. One function did 3 lookups, 5 business rules, date maths, 2 writes, a commit and output. Also **Feature Envy** (#15). |
+| Code smell addressed | **Long Method** (#1): `borrow()` was 67 lines (75–141 in `b493fbc`), about a third of the program. One function did 3 lookups, 5 business rules, date maths, 2 writes, a commit and output. Also **Feature Envy** (#15). |
 | Refactoring technique | **Extract Method** (Fowler). Each cohesive fragment became a named function: `find_member()`, `find_book()`, `count_active_loans()` (queries), `check_borrow_rules()` (the 5 rules, same order), `calculate_due_date()`, `create_loan()`. |
 | Before | `borrow()` lines 75–141, 67 lines, CC 6 |
 | After | `borrow()` lines 145–159, 15 lines, CC 2. Branching moved to `check_borrow_rules()` (21 lines, CC 6). Every other extracted function has CC 1. |
 | Behaviour preserved? | Yes. The rules are evaluated in the original order and the first failure's message is printed. Writes happen only on success, followed by one commit. |
 | Tests run / result | `pytest -q`: **69 passed** before, **69 passed** after. |
 
-**Before** (`043a19a`, abridged):
+**Before** (`b493fbc`, abridged):
 ```python
 def borrow(db, member_id, book_id):
     c = db.cursor()
@@ -46,7 +46,7 @@ def borrow(db, member_id, book_id):
     return True
 ```
 
-**After** (`8992942`):
+**After** (`bfa88d6`):
 ```python
 def borrow(db, member_id, book_id):
     c = db.cursor()
@@ -67,13 +67,13 @@ def borrow(db, member_id, book_id):
 
 ---
 
-## Refactoring 2: Replace Magic Number with Symbolic Constant  (`d0b1b69`)
+## Refactoring 2: Replace Magic Number with Symbolic Constant  (`9fab7a5`)
 
 | Item | Description |
 |---|---|
 | Code smell addressed | **Magic numbers** (#4): `3` (loan limit), `14` (loan period), an implicit fine of 1 per day, and `0`/`1` flags for availability and returned, some embedded in SQL text. **Magic strings** (#5): `"ACTIVE"` and the menu codes `"1"`–`"4"`. |
 | Refactoring technique | **Replace Magic Number with Symbolic Constant** (Fowler). Module-level constants are grouped as business rules, stored codes and menu choices. The 0/1 flags embedded in SQL became `?` parameters. |
-| Before | Literals at lines 103, 109, 113, 118, 123, 133, 161, 164, 169, 192, 196, 201, 206 (of `043a19a`) |
+| Before | Literals at lines 103, 109, 113, 118, 123, 133, 161, 164, 169, 192, 196, 201, 206 (of `b493fbc`) |
 | After | Constants at lines 5–22: `MAX_ACTIVE_LOANS = 3`, `LOAN_PERIOD_DAYS = 14`, `FINE_PER_DAY_LATE = 1`, `STATUS_ACTIVE`, `BOOK_AVAILABLE/UNAVAILABLE`, `LOAN_OPEN/RETURNED`, `MENU_SEARCH/BORROW/RETURN/EXIT`. Each requirement is now one line to change. |
 | Behaviour preserved? | Yes. Every constant holds the literal it replaced. `fine = late * FINE_PER_DAY_LATE` equals `late` while the rate is 1. |
 | Tests run / result | `pytest -q`: **69 passed**. |
@@ -107,7 +107,7 @@ fine = late * FINE_PER_DAY_LATE if late > 0 else 0
 
 ---
 
-## Refactoring 3: Separate UI from business logic  (`7cfcf8c`)
+## Refactoring 3: Separate UI from business logic  (`9b01a97`)
 
 | Item | Description |
 |---|---|
@@ -171,14 +171,14 @@ def return_book(db, member_id, book_id):
 
 | Stage | Commit | Characterization tests | Business-layer tests |
 |---|---|---|---|
-| Legacy baseline | `043a19a` | 69 passed | n/a |
-| After Refactoring 1 | `8992942` | 69 passed | n/a |
-| After Refactoring 2 | `d0b1b69` | 69 passed | n/a |
-| After Refactoring 3 | `7cfcf8c` | 69 passed | 13 passed |
+| Legacy baseline | `b493fbc` | 69 passed | n/a |
+| After Refactoring 1 | `bfa88d6` | 69 passed | n/a |
+| After Refactoring 2 | `9fab7a5` | 69 passed | n/a |
+| After Refactoring 3 | `9b01a97` | 69 passed | 13 passed |
 
 ## Metrics (radon)
 
-| Metric | Legacy `043a19a` | Refactored `7cfcf8c` |
+| Metric | Legacy `b493fbc` | Refactored `9b01a97` |
 |---|---|---|
 | `borrow()` length / CC | 67 lines / 6 | 9 lines / 2 (UI) + `borrow_book()` 14 lines / 3 |
 | Longest function (excluding `setup`) | `borrow()` 67 lines | `check_borrow_rules()` 21 lines, `main()` 22 lines |
